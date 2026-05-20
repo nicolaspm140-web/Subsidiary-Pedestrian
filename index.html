@@ -1,0 +1,1218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Deployment-Ready Bus Priority Side-Road Merge Simulation</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #1a1a1a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    min-height: 100vh;
+    padding: 2rem 1rem;
+    font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #e0e0e0;
+  }
+  h1 {
+    font-size: 1.22rem;
+    font-weight: 560;
+    margin-bottom: 1.1rem;
+    color: #ddd;
+    letter-spacing: .02em;
+    text-align: center;
+  }
+  #canvas {
+    display: block;
+    border-radius: 10px;
+    box-shadow: 0 4px 24px #0008;
+    max-width: 100%;
+    height: auto;
+    background: #2d5e28;
+  }
+  #controls {
+    display: flex;
+    gap: 10px;
+    margin-top: 14px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    max-width: 940px;
+  }
+  button {
+    background: #2a2a2a;
+    color: #ddd;
+    border: 1px solid #444;
+    padding: 8px 15px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    transition: background .15s, border-color .15s, transform .05s;
+  }
+  button:hover { background: #3a3a3a; border-color: #555; }
+  button:active { transform: translateY(1px); }
+  #btn-side-random { border-color: #77612d; }
+  #speed-label { font-size: 13px; color: #999; display: inline-flex; gap: 4px; align-items: center; }
+  #state-display {
+    margin-top: 12px;
+    background: #222;
+    border: 1px solid #333;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 13px;
+    color: #aaa;
+    line-height: 1.7;
+    max-width: 940px;
+    width: 100%;
+  }
+  #state-display b { color: #eee; font-weight: 600; }
+  .badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 20px;
+    display: inline-block;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    white-space: nowrap;
+  }
+  .badge-green { background: #1d6e3a; color: #8ee0a6; }
+  .badge-red   { background: #6e1d1d; color: #f09a9a; }
+  .badge-wait  { background: #69551b; color: #f0d889; }
+  .badge-blue  { background: #1c3f68; color: #9fcaff; }
+  .badge-purple { background: #4e3469; color: #d6b8ff; }
+  #legend {
+    margin-top: 16px;
+    font-size: 12px;
+    color: #777;
+    max-width: 940px;
+    width: 100%;
+    line-height: 1.8;
+  }
+  #legend span { margin-right: 14px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<h1>Deployment-Ready Four-Lane Bus Priority, Side-Road Merge, and Pedestrian Crossings</h1>
+
+<canvas id="canvas" width="940" height="620"></canvas>
+
+<div id="controls">
+  <button id="btn-spawn-bus-random" type="button">Spawn random bus</button>
+  <button id="btn-spawn-car-random" type="button">Add random main car</button>
+  <button id="btn-side-random" type="button">Random side-road merge</button>
+  <button id="btn-reset" type="button">Reset</button>
+  <span id="speed-label">Speed: <span id="spd-val">1×</span></span>
+  <input type="range" min="1" max="4" step="1" value="1" id="speed-slider" style="width:90px; accent-color:#5a9;" />
+</div>
+
+<div id="state-display">
+  <span id="status-text">Idle — buses have priority when present; side-road vehicles wait on red until a protected merge phase is available.</span>
+</div>
+
+<div id="legend">
+  <span>4 main-road lanes: 2 lanes ← and 2 lanes →</span>
+  <span>Random-direction controls only</span>
+  <span>Side-road pedestrians cross while the side-road car light is red</span>
+  <span>Main-road pedestrians cross during the side-road green phase</span>
+  <span>Eastbound side-road cars yield to the main-road pedestrian crossing</span>
+  <span>Side-road and main-road phases alternate when both have cars</span>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+
+  const W = canvas.width;
+  const H = canvas.height;
+  const ROAD_Y = 150;
+  const ROAD_H = 168;
+  const LANE_COUNT = 4;
+  const LANE_H = ROAD_H / LANE_COUNT;
+
+  // Lanes 0 and 1 travel left. Lanes 2 and 3 travel right.
+  const WEST_BUS_LANE = 0;
+  const WEST_CAR_LANE = 1;
+  const EAST_CAR_LANE = 2;
+  const EAST_BUS_LANE = 3;
+
+  const MERGE_X = 432;
+  const MERGE_W = 76;
+  const MERGE_CENTER_X = MERGE_X + MERGE_W / 2;
+
+  const MAIN_PED_X = 590;
+  const MAIN_PED_W = 42;
+  const MAIN_PED_CENTER_X = MAIN_PED_X + MAIN_PED_W / 2;
+
+  const EAST_STOP_X = MERGE_X - 96;                 // stop line for vehicles travelling →
+  const WEST_STOP_X = MAIN_PED_X + MAIN_PED_W + 48; // stop line for vehicles travelling ←
+
+  const SIDE_ROAD_W = 88;
+  const SIDE_ROAD_X = MERGE_CENTER_X - SIDE_ROAD_W / 2;
+  const SIDE_CROSS_Y = ROAD_Y + ROAD_H + 56;
+  const SIDE_CROSS_H = 36;
+  const SIDE_CROSS_CENTER_Y = SIDE_CROSS_Y + SIDE_CROSS_H / 2;
+  const SIDE_STOP_Y = SIDE_CROSS_Y + SIDE_CROSS_H + 36;
+  const SIDE_SPAWN_Y = H + 34;
+
+  const CAR_GAP = 14;
+  const BUS_GAP = 22;
+  const SIDE_QUEUE_GAP = 62;
+
+  const STATION_W = 122;
+  const TOP_STATION_Y = ROAD_Y - 78;
+  const BOTTOM_STATION_Y = ROAD_Y + ROAD_H + 34;
+  const LEFT_STATION_X = 128;
+  const RIGHT_STATION_X = 690;
+
+  // Eastbound buses: A before merge on the left, B after merge on the right.
+  // Westbound buses: A before merge on the right, B after merge on the left.
+  const BUS_W = 100;
+  const BUS_H = 34;
+  const EAST_BEFORE_X = LEFT_STATION_X + 11;
+  const EAST_AFTER_X = RIGHT_STATION_X + 11;
+  const WEST_BEFORE_X = RIGHT_STATION_X + STATION_W - BUS_W - 11;
+  const WEST_AFTER_X = LEFT_STATION_X + STATION_W - BUS_W - 11;
+
+  const BUS_CLEAR_TO_SIDE_GREEN_DELAY_SEC = 1.5;
+  const BUS_DWELL_BEFORE_SEC = 1.15;
+  const BUS_DWELL_AFTER_SEC = 1.7;
+  const SIDE_PHASE_MIN_SEC = 0.35;
+  const SIDE_PHASE_MAX_SEC = 8.0; // fail-safe: never hold the main road red forever
+  const MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC = 1.6; // lets main traffic flow between side-road requests
+  const SIDE_PED_INTERVAL_SEC = 2.0;
+  const MAIN_PED_PHASE_DELAY_SEC = 0.35;
+  const MAIN_PED_SPAWN_TIMEOUT_SEC = 3.0;
+
+  const MAX_CARS = 24;
+  const MAX_BUSES = 10;
+  const MAX_SIDE_QUEUE = 5;
+  const MAX_SIDE_PEDS = 4;
+
+  let simSpeed = 1;
+  let buses = [];
+  let cars = [];
+  let sideCars = [];
+  let sideRoadPeds = [];
+  let mainRoadPeds = [];
+
+  let sidePriorityActive = false;
+  let sideReadyTimer = 0;
+  let sidePhaseTimer = 0;
+  let holdSidePhaseUntilMainPedClear = false;
+  let sidePedSpawnTimer = SIDE_PED_INTERVAL_SEC - 0.4;
+  let mainPedSpawnedThisPhase = false;
+  let mainPedSpawnDelay = 0;
+  let mainRecoveryTimer = MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC;
+
+  let lastFrameTime = null;
+  let elapsedForAnimation = 0;
+  let nextBusId = 1;
+  let nextCarId = 1;
+  let nextSideId = 1;
+  let nextPedId = 1;
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function roundedRect(context, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    context.beginPath();
+    context.moveTo(x + r, y);
+    context.lineTo(x + width - r, y);
+    context.quadraticCurveTo(x + width, y, x + width, y + r);
+    context.lineTo(x + width, y + height - r);
+    context.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    context.lineTo(x + r, y + height);
+    context.quadraticCurveTo(x, y + height, x, y + height - r);
+    context.lineTo(x, y + r);
+    context.quadraticCurveTo(x, y, x + r, y);
+    context.closePath();
+  }
+
+  function laneCenterY(lane) {
+    return ROAD_Y + lane * LANE_H + LANE_H / 2;
+  }
+
+  function dirSign(direction) {
+    return direction === "east" ? 1 : -1;
+  }
+
+  function dirArrow(direction) {
+    return direction === "east" ? "→" : "←";
+  }
+
+  function vehicleRight(v) {
+    return v.x + v.w;
+  }
+
+  function pickColor(index) {
+    const palette = ["#B85A30", "#3B6D11", "#854F0B", "#533AB7", "#0F6E56", "#993556", "#8A6A20", "#2A678D"];
+    return palette[index % palette.length];
+  }
+
+  function mkBus(direction) {
+    const lane = direction === "east" ? EAST_BUS_LANE : WEST_BUS_LANE;
+    const speed = 82 + Math.random() * 16;
+    return {
+      id: nextBusId++,
+      kind: "bus",
+      direction,
+      lane,
+      x: direction === "east" ? -BUS_W - 40 : W + 40,
+      y: laneCenterY(lane) - BUS_H / 2,
+      w: BUS_W,
+      h: BUS_H,
+      speed,
+      phase: "approach",
+      phaseTimer: 0,
+      color: direction === "east" ? "#185FA5" : "#216D9A"
+    };
+  }
+
+  function mkMainCar(direction, startX, forcedLane, forcedColor) {
+    const lane = forcedLane ?? (direction === "east" ? EAST_CAR_LANE : WEST_CAR_LANE);
+    return {
+      id: nextCarId++,
+      kind: "car",
+      direction,
+      lane,
+      x: startX ?? (direction === "east" ? -78 : W + 78),
+      y: laneCenterY(lane) - 14,
+      w: 48,
+      h: 28,
+      speed: 92 + Math.random() * 24,
+      color: forcedColor ?? pickColor(nextCarId + lane)
+    };
+  }
+
+  function mkSideCar(targetDirection) {
+    const targetLane = targetDirection === "east" ? EAST_CAR_LANE : WEST_CAR_LANE;
+    return {
+      id: nextSideId++,
+      kind: "side",
+      direction: targetDirection,
+      targetLane,
+      phase: "queued",
+      x: MERGE_CENTER_X - 14,
+      y: SIDE_SPAWN_Y,
+      w: 28,
+      h: 48,
+      speed: 86 + Math.random() * 16,
+      color: pickColor(30 + nextSideId)
+    };
+  }
+
+  function mkSideRoadPedestrian() {
+    const leftToRight = nextPedId % 2 === 1;
+    return {
+      id: nextPedId++,
+      type: "side",
+      direction: leftToRight ? "east" : "west",
+      x: leftToRight ? SIDE_ROAD_X - 34 : SIDE_ROAD_X + SIDE_ROAD_W + 34,
+      y: SIDE_CROSS_CENTER_Y,
+      speed: 58 + Math.random() * 12,
+      done: false
+    };
+  }
+
+  function mkMainRoadPedestrian() {
+    const topToBottom = nextPedId % 2 === 1;
+    return {
+      id: nextPedId++,
+      type: "main",
+      direction: topToBottom ? "south" : "north",
+      x: MAIN_PED_CENTER_X,
+      y: topToBottom ? ROAD_Y - 32 : ROAD_Y + ROAD_H + 32,
+      speed: 78,
+      done: false
+    };
+  }
+
+  function beforeBusStopX(bus) {
+    return bus.direction === "east" ? EAST_BEFORE_X : WEST_BEFORE_X;
+  }
+
+  function afterBusStopX(bus) {
+    return bus.direction === "east" ? EAST_AFTER_X : WEST_AFTER_X;
+  }
+
+  function busBlocksSideRoad() {
+    // Buses after the merge are considered safely past the conflict area.
+    return buses.some((bus) => bus.phase === "approach" || bus.phase === "at_before" || bus.phase === "crossing");
+  }
+
+  function sideQueueFront() {
+    return sideCars.length > 0 ? sideCars[0] : null;
+  }
+
+  function frontSideCarIsAtStop() {
+    const front = sideQueueFront();
+    return Boolean(front && front.phase === "queued" && front.y <= SIDE_STOP_Y + 0.5);
+  }
+
+  function sideCarIsInConflictArea() {
+    const front = sideQueueFront();
+    return Boolean(front && (front.phase === "entering" || front.phase === "turning"));
+  }
+
+  function sideRoadPedestriansInCrossing() {
+    return sideRoadPeds.some((ped) => !ped.done);
+  }
+
+  function mainRoadPedestriansInCrossing() {
+    return mainRoadPeds.some((ped) => !ped.done);
+  }
+
+  function sideCarCanPrepareGreen() {
+    return frontSideCarIsAtStop() && !busBlocksSideRoad();
+  }
+
+  function sideRoadIsGreen() {
+    return sidePriorityActive;
+  }
+
+  function sideRoadPedestrianSignalGreen() {
+    return !sideRoadIsGreen() && !sideCarCanPrepareGreen();
+  }
+
+  function mainRoadPedestrianSignalGreen() {
+    return sideRoadIsGreen();
+  }
+
+  function mainRoadIsGreenForNormalCars() {
+    return !sidePriorityActive && !mainRoadPedestriansInCrossing();
+  }
+
+  function getActiveVehiclesForLane(lane, direction, excludeCar) {
+    const activeCars = cars.filter((car) => car !== excludeCar && car.direction === direction && car.lane === lane);
+    const activeBuses = buses.filter((bus) => bus.direction === direction && bus.lane === lane);
+    const activeSide = sideCars.filter((side) => {
+      return side.direction === direction && side.targetLane === lane &&
+             (side.phase === "turning" || side.phase === "mainroad");
+    }).map((side) => ({
+      x: side.x,
+      y: laneCenterY(side.targetLane) - 14,
+      w: 48,
+      h: 28,
+      direction: side.direction,
+      lane: side.targetLane
+    }));
+    return activeCars.concat(activeBuses, activeSide);
+  }
+
+  function nearestLeadVehicle(vehicle) {
+    const candidates = getActiveVehiclesForLane(vehicle.lane, vehicle.direction, vehicle)
+      .filter((other) => vehicle.direction === "east" ? other.x > vehicle.x : other.x < vehicle.x);
+
+    if (candidates.length === 0) return null;
+    if (vehicle.direction === "east") {
+      return candidates.reduce((best, other) => other.x < best.x ? other : best, candidates[0]);
+    }
+    return candidates.reduce((best, other) => other.x > best.x ? other : best, candidates[0]);
+  }
+
+  function laneHasSafeMergeGap(direction, lane) {
+    const vehicles = getActiveVehiclesForLane(lane, direction, null);
+    const leftBound = MERGE_X - 88;
+    const rightBound = MAIN_PED_X + MAIN_PED_W + 70;
+    return vehicles.every((vehicle) => vehicleRight(vehicle) < leftBound || vehicle.x > rightBound);
+  }
+
+  function mainCrosswalkClear() {
+    const leftBound = MAIN_PED_X - 26;
+    const rightBound = MAIN_PED_X + MAIN_PED_W + 26;
+    const mainVehicles = cars.concat(buses).every((vehicle) => {
+      return vehicleRight(vehicle) < leftBound || vehicle.x > rightBound;
+    });
+    const sideVehicles = sideCars.every((side) => {
+      if (!(side.phase === "turning" || side.phase === "mainroad")) return true;
+      return vehicleRight(side) < leftBound || side.x > rightBound;
+    });
+    return mainVehicles && sideVehicles;
+  }
+
+  function sideCarMustYieldToMainPedestrian(side) {
+    // The main-road crosswalk is on the east side of the side-road projection.
+    // Therefore only side-road cars merging east cross this pedestrian path.
+    return side.direction === "east" && (!mainPedSpawnedThisPhase || mainRoadPedestriansInCrossing());
+  }
+
+  function moveVehicleWithLead(vehicle, proposedX, gap) {
+    const lead = nearestLeadVehicle(vehicle);
+    if (!lead) return proposedX;
+
+    if (vehicle.direction === "east") {
+      return Math.min(proposedX, lead.x - vehicle.w - gap);
+    }
+    return Math.max(proposedX, lead.x + lead.w + gap);
+  }
+
+  function spawnBus(direction) {
+    if (buses.length >= MAX_BUSES) return;
+    const lane = direction === "east" ? EAST_BUS_LANE : WEST_BUS_LANE;
+    const sameLaneBuses = buses.filter((bus) => bus.direction === direction && bus.lane === lane);
+    const spawnIsClear = sameLaneBuses.every((bus) => {
+      if (direction === "east") return bus.x > 60;
+      return bus.x < W - 60;
+    });
+    if (spawnIsClear) buses.push(mkBus(direction));
+  }
+
+  function spawnMainCar(direction) {
+    if (cars.length >= MAX_CARS) return;
+    const lane = direction === "east" ? EAST_CAR_LANE : WEST_CAR_LANE;
+    const startX = direction === "east" ? -78 : W + 78;
+    const sameLaneCars = cars.filter((car) => car.direction === direction && car.lane === lane);
+    const spawnIsClear = sameLaneCars.every((car) => {
+      if (direction === "east") return car.x > 46;
+      return car.x < W - 46;
+    });
+    if (spawnIsClear) cars.push(mkMainCar(direction, startX, lane));
+  }
+
+  function spawnSideCar(targetDirection) {
+    if (sideCars.length >= MAX_SIDE_QUEUE) return;
+    sideCars.push(mkSideCar(targetDirection));
+  }
+
+  function releaseSidePhase() {
+    sidePriorityActive = false;
+    sideReadyTimer = 0;
+    sidePhaseTimer = 0;
+    holdSidePhaseUntilMainPedClear = false;
+    mainPedSpawnedThisPhase = false;
+    mainPedSpawnDelay = 0;
+    mainRecoveryTimer = 0;
+  }
+
+  function startSidePhase() {
+    sidePriorityActive = true;
+    sidePhaseTimer = 0;
+    sideReadyTimer = 0;
+    holdSidePhaseUntilMainPedClear = false;
+    mainPedSpawnedThisPhase = false;
+    mainPedSpawnDelay = 0;
+    mainRecoveryTimer = 0;
+  }
+
+  function updateBuses(dt) {
+    // Move leading buses first in each bus lane.
+    const ordered = buses.slice().sort((a, b) => {
+      if (a.direction !== b.direction) return a.direction.localeCompare(b.direction);
+      return a.direction === "east" ? b.x - a.x : a.x - b.x;
+    });
+
+    for (const bus of ordered) {
+      bus.phaseTimer += dt;
+      let proposedX = bus.x;
+      const sign = dirSign(bus.direction);
+
+      if (bus.phase === "approach") {
+        const targetX = beforeBusStopX(bus);
+        proposedX = bus.x + sign * bus.speed * dt;
+        if ((bus.direction === "east" && proposedX >= targetX) ||
+            (bus.direction === "west" && proposedX <= targetX)) {
+          proposedX = targetX;
+          bus.phase = "at_before";
+          bus.phaseTimer = 0;
+        }
+      } else if (bus.phase === "at_before") {
+        proposedX = beforeBusStopX(bus);
+        // Buses do not enter while the side road or its main-road pedestrian crossing has a protected phase.
+        if (!sidePriorityActive && !sideCarIsInConflictArea() && !mainRoadPedestriansInCrossing() && bus.phaseTimer >= BUS_DWELL_BEFORE_SEC) {
+          bus.phase = "crossing";
+          bus.phaseTimer = 0;
+        }
+      } else if (bus.phase === "crossing") {
+        const targetX = afterBusStopX(bus);
+        proposedX = bus.x + sign * bus.speed * dt;
+        if ((bus.direction === "east" && proposedX >= targetX) ||
+            (bus.direction === "west" && proposedX <= targetX)) {
+          proposedX = targetX;
+          bus.phase = "at_after";
+          bus.phaseTimer = 0;
+        }
+      } else if (bus.phase === "at_after") {
+        proposedX = afterBusStopX(bus);
+        if (bus.phaseTimer >= BUS_DWELL_AFTER_SEC) {
+          bus.phase = "leaving";
+          bus.phaseTimer = 0;
+        }
+      } else if (bus.phase === "leaving") {
+        proposedX = bus.x + sign * bus.speed * dt;
+      }
+
+      const sameLaneAhead = buses
+        .filter((other) => other !== bus && other.direction === bus.direction && other.lane === bus.lane)
+        .filter((other) => bus.direction === "east" ? other.x > bus.x : other.x < bus.x);
+
+      if (sameLaneAhead.length > 0) {
+        if (bus.direction === "east") {
+          const lead = sameLaneAhead.reduce((best, other) => other.x < best.x ? other : best, sameLaneAhead[0]);
+          proposedX = Math.min(proposedX, lead.x - bus.w - BUS_GAP);
+        } else {
+          const lead = sameLaneAhead.reduce((best, other) => other.x > best.x ? other : best, sameLaneAhead[0]);
+          proposedX = Math.max(proposedX, lead.x + lead.w + BUS_GAP);
+        }
+      }
+
+      bus.x = proposedX;
+      bus.y = laneCenterY(bus.lane) - bus.h / 2;
+    }
+
+    buses = buses.filter((bus) => bus.x > -180 && bus.x < W + 180);
+  }
+
+  function updateSideRoadPedestrians(dt) {
+    if (sideRoadPedestrianSignalGreen()) {
+      sidePedSpawnTimer += dt;
+      if (sidePedSpawnTimer >= SIDE_PED_INTERVAL_SEC && sideRoadPeds.length < MAX_SIDE_PEDS) {
+        sideRoadPeds.push(mkSideRoadPedestrian());
+        sidePedSpawnTimer = 0;
+      }
+    } else {
+      sidePedSpawnTimer = SIDE_PED_INTERVAL_SEC - 0.15;
+    }
+
+    for (const ped of sideRoadPeds) {
+      const sign = ped.direction === "east" ? 1 : -1;
+      ped.x += sign * ped.speed * dt;
+      const passedEast = ped.direction === "east" && ped.x > SIDE_ROAD_X + SIDE_ROAD_W + 42;
+      const passedWest = ped.direction === "west" && ped.x < SIDE_ROAD_X - 42;
+      if (passedEast || passedWest) ped.done = true;
+    }
+
+    sideRoadPeds = sideRoadPeds.filter((ped) => !ped.done);
+  }
+
+  function updateSideQueue(dt) {
+    // Queue cars up the one-way side road toward the stop line.
+    for (let i = 0; i < sideCars.length; i++) {
+      const side = sideCars[i];
+      if (side.phase !== "queued") continue;
+      const targetY = SIDE_STOP_Y + i * SIDE_QUEUE_GAP;
+      side.x = MERGE_CENTER_X - 14;
+      side.w = 28;
+      side.h = 48;
+      side.y = Math.max(side.y - side.speed * dt, targetY);
+    }
+  }
+
+  function updateSidePriority(dt) {
+    const front = sideQueueFront();
+
+    if (sidePriorityActive) {
+      sidePhaseTimer += dt;
+    } else {
+      mainRecoveryTimer += dt;
+    }
+
+    // Once a side-road car has cleared the merge area, the protected phase may
+    // remain active only long enough for the main-road pedestrian crossing to
+    // spawn and clear. The timeout prevents the previous deadlock where this
+    // hold state could wait forever if no pedestrian was actually spawned.
+    if (holdSidePhaseUntilMainPedClear) {
+      if (mainPedSpawnedThisPhase && !mainRoadPedestriansInCrossing()) {
+        releaseSidePhase();
+      } else if (!mainPedSpawnedThisPhase && sidePhaseTimer >= SIDE_PHASE_MAX_SEC) {
+        releaseSidePhase();
+      }
+      return;
+    }
+
+    if (!front) {
+      if (sidePriorityActive && !mainRoadPedestriansInCrossing()) releaseSidePhase();
+      return;
+    }
+
+    if (!sidePriorityActive) {
+      const mainHasRecovered = mainRecoveryTimer >= MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC;
+      if (frontSideCarIsAtStop() && !busBlocksSideRoad() && !sideRoadPedestriansInCrossing() && mainHasRecovered) {
+        sideReadyTimer += dt;
+        if (sideReadyTimer >= BUS_CLEAR_TO_SIDE_GREEN_DELAY_SEC) {
+          startSidePhase();
+        }
+      } else {
+        sideReadyTimer = 0;
+      }
+      return;
+    }
+
+    // Fail-safe: if a side phase cannot complete for any unexpected geometry or
+    // queueing reason, restore the main road once the conflict area is clear.
+    if (sidePhaseTimer >= SIDE_PHASE_MAX_SEC && !sideCarIsInConflictArea() && !mainRoadPedestriansInCrossing()) {
+      releaseSidePhase();
+    }
+  }
+
+  function updateMainRoadPedestrians(dt) {
+    if (sidePriorityActive && !mainPedSpawnedThisPhase && sidePhaseTimer < SIDE_PHASE_MAX_SEC) {
+      mainPedSpawnDelay += dt;
+      if (mainPedSpawnDelay >= MAIN_PED_PHASE_DELAY_SEC && mainCrosswalkClear()) {
+        mainRoadPeds.push(mkMainRoadPedestrian());
+        mainPedSpawnedThisPhase = true;
+      } else if (mainPedSpawnDelay >= MAIN_PED_SPAWN_TIMEOUT_SEC && !mainCrosswalkClear()) {
+        // Do not spawn a pedestrian into an occupied crosswalk. The phase
+        // controller will release on its max timer if the crosswalk never clears.
+      }
+    }
+
+    for (const ped of mainRoadPeds) {
+      const sign = ped.direction === "south" ? 1 : -1;
+      ped.y += sign * ped.speed * dt;
+      const passedSouth = ped.direction === "south" && ped.y > ROAD_Y + ROAD_H + 40;
+      const passedNorth = ped.direction === "north" && ped.y < ROAD_Y - 40;
+      if (passedSouth || passedNorth) ped.done = true;
+    }
+
+    mainRoadPeds = mainRoadPeds.filter((ped) => !ped.done);
+  }
+
+  function updateSideCarMovement(dt) {
+    const front = sideQueueFront();
+    if (!front || !sidePriorityActive || holdSidePhaseUntilMainPedClear) return;
+
+    if (front.phase === "queued") {
+      if (laneHasSafeMergeGap(front.direction, front.targetLane) && !sideCarMustYieldToMainPedestrian(front)) {
+        front.phase = "entering";
+      }
+    }
+
+    if (front.phase === "entering") {
+      if (sideCarMustYieldToMainPedestrian(front)) return;
+      const targetY = laneCenterY(front.targetLane) - 14;
+      front.y = Math.max(front.y - front.speed * dt, targetY);
+      front.x = MERGE_CENTER_X - 14;
+      front.w = 28;
+      front.h = 48;
+      if (front.y <= targetY + 0.5) {
+        front.phase = "turning";
+        front.w = 48;
+        front.h = 28;
+        front.y = laneCenterY(front.targetLane) - front.h / 2;
+        front.x = MERGE_CENTER_X - front.w / 2;
+      }
+    }
+
+    if (front.phase === "turning") {
+      if (sideCarMustYieldToMainPedestrian(front)) return;
+      front.w = 48;
+      front.h = 28;
+      front.y = laneCenterY(front.targetLane) - front.h / 2;
+      front.x += dirSign(front.direction) * front.speed * dt;
+
+      const clearEast = front.direction === "east" && front.x > MAIN_PED_X + MAIN_PED_W + 40;
+      const clearWest = front.direction === "west" && front.x + front.w < MERGE_X - 42;
+      if ((clearEast || clearWest) && sidePhaseTimer >= SIDE_PHASE_MIN_SEC) {
+        cars.push(mkMainCar(front.direction, front.x, front.targetLane, front.color));
+        sideCars.shift();
+        holdSidePhaseUntilMainPedClear = true;
+      }
+    }
+  }
+
+  function updateMainCars(dt) {
+    const roadGreen = mainRoadIsGreenForNormalCars();
+    const ordered = cars.slice().sort((a, b) => {
+      if (a.direction !== b.direction) return a.direction.localeCompare(b.direction);
+      if (a.lane !== b.lane) return a.lane - b.lane;
+      return a.direction === "east" ? b.x - a.x : a.x - b.x;
+    });
+
+    for (const car of ordered) {
+      const sign = dirSign(car.direction);
+      let proposedX = car.x + sign * car.speed * dt;
+
+      if (!roadGreen) {
+        if (car.direction === "east") {
+          // If the car has not yet reached the stop line, stop it there.
+          // If it already passed the stop line before red, let it clear the conflict area.
+          if (car.x + car.w <= EAST_STOP_X && proposedX + car.w >= EAST_STOP_X) {
+            proposedX = EAST_STOP_X - car.w;
+          }
+        } else {
+          // Westbound vehicles use their left edge as the front.
+          // The stop line is placed before both the main-road crosswalk and the merge area.
+          if (car.x >= WEST_STOP_X && proposedX <= WEST_STOP_X) {
+            proposedX = WEST_STOP_X;
+          }
+        }
+      }
+
+      proposedX = moveVehicleWithLead(car, proposedX, CAR_GAP);
+      car.x = proposedX;
+      car.y = laneCenterY(car.lane) - car.h / 2;
+    }
+
+    cars = cars.filter((car) => car.x > -120 && car.x < W + 120);
+  }
+
+  function update(dt) {
+    elapsedForAnimation += dt;
+    updateBuses(dt);
+    updateSideRoadPedestrians(dt);
+    updateSideQueue(dt);
+    updateSidePriority(dt);
+    updateMainRoadPedestrians(dt);
+    updateSideCarMovement(dt);
+    updateMainCars(dt);
+    updateHUD();
+  }
+
+  function badge(color, label) {
+    return `<span class="badge badge-${color}">${label ?? color}</span>`;
+  }
+
+  function statusMessage() {
+    const busBlocking = busBlocksSideRoad();
+    const front = sideQueueFront();
+    const mainBadge = badge(mainRoadIsGreenForNormalCars() ? "green" : "red", mainRoadIsGreenForNormalCars() ? "green" : "red");
+    const sideCarBadge = badge(sideRoadIsGreen() ? "green" : "red", sideRoadIsGreen() ? "green" : "red");
+    const sidePedBadge = badge(sideRoadPedestrianSignalGreen() ? "green" : "red", sideRoadPedestrianSignalGreen() ? "green" : "red");
+    const mainPedBadge = badge(mainRoadPedestrianSignalGreen() ? "green" : "red", mainRoadPedestrianSignalGreen() ? "green" : "red");
+
+    if (sidePriorityActive && front && sideCarMustYieldToMainPedestrian(front)) {
+      return `<b>Side-road green, but eastbound merge yields to pedestrian.</b> Main-road cars ${mainBadge}; side-road car ${sideCarBadge}; small-road pedestrian ${sidePedBadge}; main-road pedestrian ${mainPedBadge}.`;
+    }
+    if (sidePriorityActive && front) {
+      return `<b>Protected side-road merge ${dirArrow(front.direction)}.</b> Main-road cars ${mainBadge}; side-road car ${sideCarBadge}; small-road pedestrian ${sidePedBadge}; main-road pedestrian ${mainPedBadge}.`;
+    }
+    if (holdSidePhaseUntilMainPedClear) {
+      return `<b>Protected phase held for main-road pedestrian clearance.</b> Main-road cars ${mainBadge}; side-road car ${sideCarBadge}; main-road pedestrian ${mainPedBadge}.`;
+    }
+    if (front && busBlocking) {
+      return `<b>Bus priority active.</b> Side-road car wants to merge ${dirArrow(front.direction)}, but side-road car light is ${sideCarBadge}. Small-road pedestrians may cross on ${sidePedBadge}.`;
+    }
+    if (front && frontSideCarIsAtStop() && !busBlocking && mainRecoveryTimer < MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC) {
+      return `<b>Main-road recovery phase.</b> Side-road car is ready, but the controller briefly keeps main-road traffic flowing before the next side-road green.`;
+    }
+    if (front && frontSideCarIsAtStop()) {
+      return `<b>Side-road car waiting at stop line.</b> Bus path clear; small-road pedestrians stop, then side-road green starts after the safety delay.`;
+    }
+    if (front) {
+      return `<b>Side-road car queued.</b> It is approaching the stop line for a protected merge ${dirArrow(front.direction)}. Small-road pedestrians cross while the side-road car light remains red.`;
+    }
+    if (busBlocking) {
+      return `<b>Bus priority active.</b> Side-road car light ${sideCarBadge}; small-road pedestrian crossing ${sidePedBadge}; main-road cars ${mainBadge}.`;
+    }
+    return `Idle — main-road normal cars ${mainBadge}; side-road car light ${sideCarBadge}; small-road pedestrian crossing ${sidePedBadge}. Add a random side-road merge to trigger the protected phase.`;
+  }
+
+  function updateHUD() {
+    byId("status-text").innerHTML = statusMessage();
+  }
+
+  function drawGrass() {
+    ctx.fillStyle = "#2d5e28";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#367231";
+    ctx.fillRect(0, ROAD_Y + ROAD_H, W, H - ROAD_Y - ROAD_H);
+  }
+
+  function drawRoads() {
+    // Side road first, so the main road overlays the T-junction cleanly.
+    ctx.fillStyle = "#454545";
+    ctx.fillRect(SIDE_ROAD_X, ROAD_Y + ROAD_H - 2, SIDE_ROAD_W, H - ROAD_Y - ROAD_H + 2);
+    ctx.strokeStyle = "#f4f4f4";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([18, 14]);
+    ctx.beginPath();
+    ctx.moveTo(MERGE_CENTER_X, ROAD_Y + ROAD_H + 16);
+    ctx.lineTo(MERGE_CENTER_X, H);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Main road.
+    ctx.fillStyle = "#4a4a4a";
+    ctx.fillRect(0, ROAD_Y, W, ROAD_H);
+
+    // Lane markings.
+    for (let i = 1; i < LANE_COUNT; i++) {
+      const y = ROAD_Y + i * LANE_H;
+      ctx.strokeStyle = i === 2 ? "#f0d26a" : "#fff";
+      ctx.lineWidth = i === 2 ? 3 : 2;
+      ctx.setLineDash(i === 2 ? [] : [22, 16]);
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Kerb lines.
+    ctx.strokeStyle = "#aaa";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, ROAD_Y); ctx.lineTo(W, ROAD_Y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, ROAD_Y + ROAD_H); ctx.lineTo(W, ROAD_Y + ROAD_H); ctx.stroke();
+
+    // Merge conflict zone.
+    ctx.fillStyle = "rgba(240, 196, 75, 0.16)";
+    ctx.fillRect(MERGE_X, ROAD_Y, MERGE_W, ROAD_H);
+    ctx.strokeStyle = "rgba(240, 196, 75, 0.85)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(MERGE_X, ROAD_Y, MERGE_W, ROAD_H);
+    ctx.setLineDash([]);
+
+    // Direction arrows on main road.
+    ctx.fillStyle = "rgba(255,255,255,.72)";
+    ctx.font = "bold 18px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("←", 84, laneCenterY(0) + 6);
+    ctx.fillText("←", 84, laneCenterY(1) + 6);
+    ctx.fillText("→", W - 84, laneCenterY(2) + 6);
+    ctx.fillText("→", W - 84, laneCenterY(3) + 6);
+
+    // Side road arrow.
+    ctx.fillStyle = "rgba(255,255,255,.72)";
+    ctx.font = "bold 22px Segoe UI, sans-serif";
+    ctx.fillText("↑", MERGE_CENTER_X, H - 62);
+    ctx.font = "10px Segoe UI, sans-serif";
+    ctx.fillText("side road", MERGE_CENTER_X, H - 32);
+  }
+
+  function drawMainCrosswalk() {
+    const stripeCount = 7;
+    const stripeW = MAIN_PED_W / stripeCount;
+    for (let i = 0; i < stripeCount; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "#f0ead8" : "#4a4a4a";
+      ctx.fillRect(MAIN_PED_X + i * stripeW, ROAD_Y, stripeW, ROAD_H);
+    }
+    ctx.strokeStyle = mainRoadPedestrianSignalGreen() ? "rgba(120,220,140,.9)" : "rgba(226,75,74,.75)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(MAIN_PED_X, ROAD_Y, MAIN_PED_W, ROAD_H);
+  }
+
+  function drawSideCrosswalk() {
+    const stripeCount = 6;
+    const stripeH = SIDE_CROSS_H / stripeCount;
+    for (let i = 0; i < stripeCount; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "#f0ead8" : "#454545";
+      ctx.fillRect(SIDE_ROAD_X, SIDE_CROSS_Y + i * stripeH, SIDE_ROAD_W, stripeH);
+    }
+    ctx.strokeStyle = sideRoadPedestrianSignalGreen() ? "rgba(120,220,140,.9)" : "rgba(226,75,74,.75)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(SIDE_ROAD_X, SIDE_CROSS_Y, SIDE_ROAD_W, SIDE_CROSS_H);
+  }
+
+  function drawStopLines() {
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(EAST_STOP_X, ROAD_Y + LANE_H * 2);
+    ctx.lineTo(EAST_STOP_X, ROAD_Y + ROAD_H);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(WEST_STOP_X, ROAD_Y);
+    ctx.lineTo(WEST_STOP_X, ROAD_Y + LANE_H * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#f0c44b";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(SIDE_ROAD_X + 8, SIDE_STOP_Y - 6);
+    ctx.lineTo(SIDE_ROAD_X + SIDE_ROAD_W - 8, SIDE_STOP_Y - 6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Safety buffer labels.
+    ctx.fillStyle = "rgba(240,196,75,.16)";
+    ctx.fillRect(EAST_STOP_X, ROAD_Y + LANE_H * 2, MERGE_X - EAST_STOP_X, LANE_H * 2);
+    ctx.fillRect(MAIN_PED_X + MAIN_PED_W, ROAD_Y, WEST_STOP_X - (MAIN_PED_X + MAIN_PED_W), LANE_H * 2);
+  }
+
+  function drawStation(x, y, label, color, poleToRoad) {
+    ctx.fillStyle = color;
+    roundedRect(ctx, x, y, STATION_W, 34, 4);
+    ctx.fill();
+    ctx.fillStyle = "#c8e4f8";
+    ctx.fillRect(x + 5, y + 8, STATION_W - 10, 18);
+    ctx.fillStyle = "#222";
+    ctx.font = "bold 10px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(label, x + STATION_W / 2, y + 20);
+    ctx.fillStyle = "#777";
+    ctx.fillRect(x + STATION_W / 2 - 1.5, y + 34, 3, poleToRoad - y - 34);
+  }
+
+  function drawStations() {
+    drawStation(LEFT_STATION_X, BOTTOM_STATION_Y, "E-A before →", "#185F8A", BOTTOM_STATION_Y + 58);
+    drawStation(RIGHT_STATION_X, BOTTOM_STATION_Y, "E-B after →", "#1a6e35", BOTTOM_STATION_Y + 58);
+    drawStation(RIGHT_STATION_X, TOP_STATION_Y, "W-A before ←", "#185F8A", ROAD_Y);
+    drawStation(LEFT_STATION_X, TOP_STATION_Y, "W-B after ←", "#1a6e35", ROAD_Y);
+  }
+
+  function drawLight(x, y, isGreen, label) {
+    ctx.fillStyle = "#444";
+    ctx.fillRect(x - 1.5, y + 50, 3, 32);
+    ctx.fillStyle = "#1a1a1a";
+    roundedRect(ctx, x - 12, y, 24, 50, 5);
+    ctx.fill();
+    ctx.strokeStyle = "#555";
+    ctx.lineWidth = 1;
+    roundedRect(ctx, x - 12, y, 24, 50, 5);
+    ctx.stroke();
+
+    ctx.fillStyle = isGreen ? "#4a1a1a" : "#E24B4A";
+    ctx.beginPath(); ctx.arc(x, y + 13, 7, 0, Math.PI * 2); ctx.fill();
+    if (!isGreen) { ctx.fillStyle = "rgba(226,75,74,0.32)"; ctx.beginPath(); ctx.arc(x, y + 13, 11, 0, Math.PI * 2); ctx.fill(); }
+
+    ctx.fillStyle = isGreen ? "#63b522" : "#1a3a1a";
+    ctx.beginPath(); ctx.arc(x, y + 37, 7, 0, Math.PI * 2); ctx.fill();
+    if (isGreen) { ctx.fillStyle = "rgba(99,181,34,0.32)"; ctx.beginPath(); ctx.arc(x, y + 37, 11, 0, Math.PI * 2); ctx.fill(); }
+
+    ctx.fillStyle = "#ddd";
+    ctx.font = "9px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(label, x, y - 5);
+  }
+
+  function drawLights() {
+    drawLight(EAST_STOP_X - 26, ROAD_Y + LANE_H * 2 - 70, mainRoadIsGreenForNormalCars(), "main →");
+    drawLight(WEST_STOP_X + 26, ROAD_Y + 8, mainRoadIsGreenForNormalCars(), "main ←");
+    drawLight(SIDE_ROAD_X - 22, SIDE_STOP_Y - 74, sideRoadIsGreen(), "side car");
+    drawLight(SIDE_ROAD_X + SIDE_ROAD_W + 22, SIDE_CROSS_Y - 58, sideRoadPedestrianSignalGreen(), "ped side");
+    drawLight(MAIN_PED_X + MAIN_PED_W + 24, ROAD_Y - 66, mainRoadPedestrianSignalGreen(), "ped main");
+  }
+
+  function drawBus(bus) {
+    ctx.fillStyle = bus.color;
+    roundedRect(ctx, bus.x, bus.y, bus.w, bus.h, 5);
+    ctx.fill();
+
+    ctx.fillStyle = "#b8d8f0";
+    for (let i = 0; i < 3; i++) {
+      ctx.fillRect(bus.x + 12 + i * 23, bus.y + 6, 16, 11);
+    }
+    if (bus.direction === "east") {
+      ctx.fillRect(bus.x + bus.w - 16, bus.y + 6, 10, 11);
+      ctx.fillStyle = "#ffe96e";
+      ctx.fillRect(bus.x + bus.w - 5, bus.y + 11, 5, 7);
+    } else {
+      ctx.fillRect(bus.x + 6, bus.y + 6, 10, 11);
+      ctx.fillStyle = "#ffe96e";
+      ctx.fillRect(bus.x, bus.y + 11, 5, 7);
+    }
+
+    for (const wx of [bus.x + 17, bus.x + bus.w - 18]) {
+      ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(wx, bus.y + bus.h, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(wx, bus.y + bus.h, 4.5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`BUS ${dirArrow(bus.direction)}`, bus.x + bus.w / 2, bus.y + bus.h - 6);
+  }
+
+  function drawCarShape(x, y, w, h, direction, color, label) {
+    ctx.fillStyle = color;
+    roundedRect(ctx, x, y, w, h, 3);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(180,210,240,0.65)";
+    if (w >= h) {
+      ctx.fillRect(x + 8, y + 4, 13, 10);
+      ctx.fillRect(x + w - 21, y + 4, 13, 10);
+      ctx.fillStyle = "#ffe96e";
+      if (direction === "east") ctx.fillRect(x + w - 4, y + 8, 4, 7);
+      else ctx.fillRect(x, y + 8, 4, 7);
+      for (const wx of [x + 9, x + w - 12]) {
+        ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(wx, y + h, 6.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(wx, y + h, 3.3, 0, Math.PI * 2); ctx.fill();
+      }
+    } else {
+      ctx.fillRect(x + 5, y + 8, 9, 13);
+      ctx.fillRect(x + 14, y + 26, 9, 13);
+      ctx.fillStyle = "#ffe96e";
+      ctx.fillRect(x + 9, y, 10, 4);
+      for (const wy of [y + 10, y + h - 11]) {
+        ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(x + 1, wy, 5.2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x + w - 1, wy, 5.2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    if (label) {
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 8px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(label, x + w / 2, y + h / 2 + 3);
+    }
+  }
+
+  function drawMainCar(car) {
+    drawCarShape(car.x, car.y, car.w, car.h, car.direction, car.color, "");
+  }
+
+  function drawSideCar(side, index) {
+    const label = index === 0 ? dirArrow(side.direction) : "";
+    if (side.phase === "queued" || side.phase === "entering") {
+      drawCarShape(side.x, side.y, 28, 48, "north", side.color, label);
+    } else {
+      drawCarShape(side.x, side.y, 48, 28, side.direction, side.color, label);
+    }
+  }
+
+  function drawPedestrian(ped) {
+    const px = ped.x;
+    const py = ped.y;
+    const walk = Math.sin(elapsedForAnimation * 12 + ped.id) * 5;
+    ctx.fillStyle = "#F5C4B3";
+    ctx.beginPath(); ctx.arc(px, py - 13, 5.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#c8956a";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(px, py - 13, 5.5, 0, Math.PI * 2); ctx.stroke();
+
+    ctx.strokeStyle = ped.type === "main" ? "#3a6bcc" : "#b44a91";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(px, py - 7); ctx.lineTo(px, py + 6); ctx.stroke();
+
+    ctx.strokeStyle = "#F5C4B3";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px - 5, py - 2); ctx.lineTo(px + 5, py - 2); ctx.stroke();
+
+    ctx.strokeStyle = "#334";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(px, py + 6); ctx.lineTo(px - 4 + walk, py + 15); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(px, py + 6); ctx.lineTo(px + 4 - walk, py + 15); ctx.stroke();
+  }
+
+  function drawMergeGuidance() {
+    ctx.strokeStyle = "rgba(255,255,255,.7)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 6]);
+
+    // Guide arrow toward eastbound lane.
+    ctx.beginPath();
+    ctx.moveTo(MERGE_CENTER_X, SIDE_STOP_Y - 8);
+    ctx.lineTo(MERGE_CENTER_X, laneCenterY(EAST_CAR_LANE));
+    ctx.lineTo(MERGE_CENTER_X + 84, laneCenterY(EAST_CAR_LANE));
+    ctx.stroke();
+
+    // Guide arrow toward westbound lane.
+    ctx.beginPath();
+    ctx.moveTo(MERGE_CENTER_X - 8, SIDE_STOP_Y - 8);
+    ctx.lineTo(MERGE_CENTER_X - 8, laneCenterY(WEST_CAR_LANE));
+    ctx.lineTo(MERGE_CENTER_X - 84, laneCenterY(WEST_CAR_LANE));
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "rgba(255,255,255,.78)";
+    ctx.font = "bold 16px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("→", MERGE_CENTER_X + 98, laneCenterY(EAST_CAR_LANE) + 5);
+    ctx.fillText("←", MERGE_CENTER_X - 98, laneCenterY(WEST_CAR_LANE) + 5);
+  }
+
+  function drawBanner() {
+    const text = sidePriorityActive
+      ? sideQueueFront() && sideCarMustYieldToMainPedestrian(sideQueueFront())
+        ? "SIDE ROAD GREEN: eastbound side car yields to main-road pedestrian"
+        : "SIDE ROAD GREEN: main-road cars stop; side car performs protected merge"
+      : busBlocksSideRoad()
+        ? "BUS PRIORITY: side-road vehicles wait; side-road pedestrians may cross"
+        : sideQueueFront() && mainRecoveryTimer < MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC
+          ? "MAIN ROAD RECOVERY: traffic flows before the next side-road turn"
+          : sideQueueFront()
+            ? "SIDE REQUEST WAITING: side-road pedestrians clear, then side-road green starts"
+            : "MAIN ROAD GREEN: side road red; side-road pedestrians cross every 2 seconds";
+    ctx.fillStyle = "rgba(24, 24, 24, .78)";
+    roundedRect(ctx, 180, 18, 580, 36, 8);
+    ctx.fill();
+    ctx.fillStyle = "#e8e8e8";
+    ctx.font = "bold 12px Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(text, W / 2, 41);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    drawGrass();
+    drawRoads();
+    drawMainCrosswalk();
+    drawSideCrosswalk();
+    drawStopLines();
+    drawMergeGuidance();
+    drawStations();
+    drawLights();
+
+    const vehiclesToDraw = [];
+    for (const car of cars) vehiclesToDraw.push({ type: "car", lane: car.lane, x: car.x, obj: car });
+    for (const bus of buses) vehiclesToDraw.push({ type: "bus", lane: bus.lane, x: bus.x, obj: bus });
+    vehiclesToDraw.sort((a, b) => a.lane - b.lane || a.x - b.x);
+
+    for (const item of vehiclesToDraw) {
+      if (item.type === "bus") drawBus(item.obj);
+      else drawMainCar(item.obj);
+    }
+
+    for (let i = sideCars.length - 1; i >= 0; i--) {
+      drawSideCar(sideCars[i], i);
+    }
+    for (const ped of sideRoadPeds) drawPedestrian(ped);
+    for (const ped of mainRoadPeds) drawPedestrian(ped);
+
+    drawBanner();
+  }
+
+  function resetSimulation() {
+    buses = [];
+    cars = [];
+    sideCars = [];
+    sideRoadPeds = [];
+    mainRoadPeds = [];
+    sidePriorityActive = false;
+    sideReadyTimer = 0;
+    sidePhaseTimer = 0;
+    holdSidePhaseUntilMainPedClear = false;
+    sidePedSpawnTimer = SIDE_PED_INTERVAL_SEC - 0.4;
+    mainPedSpawnedThisPhase = false;
+    mainPedSpawnDelay = 0;
+    mainRecoveryTimer = MAIN_RECOVERY_BETWEEN_SIDE_PHASES_SEC;
+    lastFrameTime = null;
+    elapsedForAnimation = 0;
+    nextBusId = 1;
+    nextCarId = 1;
+    nextSideId = 1;
+    nextPedId = 1;
+    updateHUD();
+  }
+
+  byId("btn-spawn-bus-random").onclick = () => spawnBus(Math.random() < 0.5 ? "east" : "west");
+  byId("btn-spawn-car-random").onclick = () => spawnMainCar(Math.random() < 0.5 ? "east" : "west");
+  byId("btn-side-random").onclick = () => spawnSideCar(Math.random() < 0.5 ? "east" : "west");
+  byId("btn-reset").onclick = resetSimulation;
+  byId("speed-slider").oninput = (event) => {
+    simSpeed = Number(event.target.value);
+    byId("spd-val").textContent = `${simSpeed}×`;
+  };
+
+  function frame(timestamp) {
+    if (lastFrameTime === null) lastFrameTime = timestamp;
+    const rawDt = (timestamp - lastFrameTime) / 1000;
+    lastFrameTime = timestamp;
+    const dt = clamp(rawDt, 0, 0.05) * simSpeed;
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  updateHUD();
+  requestAnimationFrame(frame);
+}());
+</script>
+</body>
+</html>
